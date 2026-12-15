@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pendulum cart dashboard</title>
+<meta name="claude:search" content="A live dashboard for an inverted pendulum on a cart driven by an Arduino over USB serial. It plots pendulum angle, cart position, motor speed and acceleration in real time, shows the controller state, sends commands and records data to CSV. It looks like a precision instrument panel, similar to a serial plotter or oscilloscope.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&family=IBM+Plex+Sans+Thai:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: calm lab instrument, numbers first, Thai labels.
+   IDEA: a bench oscilloscope beside the cart: stacked traces with limit lines, a big state lamp.
+   PICTURE: four live traces sharing one time axis, shaded where the controller is balancing.
+   COLOUR and TYPE: aluminium #e9eaec, black ink, orange #ff4f00 pointer; Geist + IBM Plex Sans Thai.
+   LAYOUT: top bar with connect; traces left, state/readouts/commands/log right; stacks below 900px. */
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--panel:light-dark(#f7f7f8,#1d1f22);--ink:light-dark(#111,#eceef0);--mute:light-dark(#6b6f76,#8d939b);--line:light-dark(#cfd2d6,#2e3136);--acc:#ff4f00;--ok:light-dark(#0a7d3b,#3ccf7a);--bad:light-dark(#c4001a,#ff5a6e);--warn:light-dark(#a86200,#ffb340);--shade:light-dark(rgba(10,125,59,.09),rgba(60,207,122,.10))}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 Geist,"IBM Plex Sans Thai",system-ui,sans-serif;overflow-x:clip}
+button,select,input{font:inherit;color:inherit}
+button{min-height:40px;padding:0 14px;border:1px solid var(--line);background:var(--panel);border-radius:6px;cursor:pointer}
+button:hover{border-color:var(--ink)}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+button.go,button.stop{flex:1 1 0;min-height:56px;font-size:18px;font-weight:700;color:#fff;border:0}
+button.go{background:#0a7d3b}button.stop{background:#c4001a}
+button.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button.rec{border-color:var(--bad);color:var(--bad)}button.rec.on{background:var(--bad);color:#fff}
+button:disabled{opacity:.45;cursor:default}
+select,input[type=text]{min-height:40px;padding:0 10px;border:1px solid var(--line);background:var(--panel);border-radius:6px;font-size:16px}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px max(2vw,12px);border-bottom:1px solid var(--line)}
+h1{font-size:20px;margin:0 auto 0 0;font-weight:700;letter-spacing:-.01em}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--mute);display:inline-block;margin-right:6px}
+.dot.on{background:var(--ok)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:12px;padding:12px max(2vw,12px)}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.traces{display:grid;gap:8px}
+.tr{position:relative}
+.tr .hd{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--mute)}
+.tr .hd b{color:var(--ink);font-size:15px;font-variant-numeric:tabular-nums}
+.tr canvas{display:block;width:100%;height:clamp(110px,17vh,190px)}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:14px}
+.side{display:grid;gap:12px;align-content:start}
+.lamp{border-radius:8px;padding:14px;color:#fff;background:#555;transition:background .2s}
+.lamp .n{font-size:30px;font-weight:700;line-height:1.1}
+.lamp .h{font-size:14px;opacity:.92;margin-top:4px}
+.lamp .t{font-size:13px;opacity:.85;margin-top:6px;font-variant-numeric:tabular-nums}
+.ro{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.ro div{font-size:12px;color:var(--mute)}.ro b{display:block;font-size:20px;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.cmd{display:flex;gap:8px;flex-wrap:wrap}.cmd input{flex:1 1 140px}
+.log{height:240px;overflow-y:auto;font:12.5px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
+.log .e{color:var(--bad);font-weight:700}.log .i{color:var(--acc);font-weight:600}.log .m{color:var(--mute)}.log .s{color:var(--ok)}
+.note{font-size:13px;color:var(--mute);margin:6px 0 0}
+.warn{background:var(--bad);color:#fff;padding:10px max(2vw,12px);display:none}
+label.ck{display:inline-flex;gap:6px;align-items:center;font-size:14px}
+@media(prefers-reduced-motion:reduce){.lamp{transition:none}}
+</style>
+</head>
+<body>
+<div class="warn" id="nosup">เบราว์เซอร์นี้ไม่รองรับ Web Serial ให้เปิดไฟล์นี้ด้วย Chrome หรือ Edge บนคอมพิวเตอร์ (ดับเบิลคลิกไฟล์ .html ที่ดาวน์โหลดไว้) ระหว่างนี้กด "โหมดจำลอง" เพื่อลองหน้าจอได้</div>
+<header>
+  <h1>Inverted pendulum · แดชบอร์ด</h1>
+  <span id="stat"><span class="dot" id="dot"></span><span id="statT">ยังไม่เชื่อมต่อ</span></span>
+  <select id="baud" aria-label="baud rate"><option>9600</option><option>57600</option><option selected>115200</option><option>230400</option></select>
+  <button class="pri" id="bConn">เชื่อมต่อ</button>
+  <button id="bDemo">โหมดจำลอง</button>
+</header>
+<main>
+  <section class="card">
+    <div class="tools" style="margin-bottom:8px">
+      ช่วงเวลา
+      <select id="win"><option value="10">10 วิ</option><option value="20" selected>20 วิ</option><option value="60">60 วิ</option><option value="120">120 วิ</option></select>
+      <button id="bPause">หยุดกราฟ</button>
+      <button id="bClear">ล้างกราฟ</button>
+      <span id="fmt" style="margin-left:auto;color:var(--mute)">รูปแบบข้อมูล: –</span>
+    </div>
+    <div class="traces" id="traces"></div>
+    <p class="note">แถบสีเขียวจาง = ช่วงที่กำลังทรงตัว (state 2) · เส้นประสีส้ม = ขีดตัด/ขีดจำกัดในเฟิร์มแวร์ · เส้นทึบ = สุดราง ±125 mm</p>
+  </section>
+  <aside class="side">
+    <div class="lamp" id="lamp"><div class="n" id="stN">ไม่มีข้อมูล</div><div class="h" id="stH">กดเชื่อมต่อ แล้วเลือกพอร์ต Arduino</div><div class="t" id="stT"></div></div>
+    <div class="card ro" id="ro"></div>
+    <div class="card">
+      <div class="cmd" style="margin-bottom:8px">
+        <button class="go" id="bS" title="ส่ง s">▶ เริ่มทำงาน</button>
+        <button class="stop" id="bX" title="ส่ง x (ปุ่มลัด Esc)">■ หยุด (Esc)</button>
+      </div>
+      <div class="cmd">
+        <button class="pri" id="bZ" title="ส่ง z">z · ตั้งศูนย์</button>
+        <button id="bP" title="ส่ง p">p · สลับรูปแบบ</button>
+        <button class="rec" id="bRec">● บันทึก</button>
+        <button id="bDl" disabled>ดาวน์โหลด CSV</button>
+      </div>
+      <div class="cmd" style="margin-top:8px">
+        <input type="text" id="cIn" placeholder="พิมพ์คำสั่ง แล้วกด Enter" autocomplete="off">
+        <button id="bSend">ส่ง</button>
+      </div>
+      <div class="tools" style="margin-top:8px">
+        <label class="ck"><input type="checkbox" id="autoCsv" checked> เปลี่ยนเป็นโหมด CSV อัตโนมัติเมื่อเชื่อมต่อ</label>
+      </div>
+      <p class="note" id="recInfo">ยังไม่ได้บันทึก</p>
+    </div>
+    <div class="card">
+      <div class="tools" style="justify-content:space-between"><b>ข้อความจากบอร์ด</b><button id="bLogClr">ล้าง</button></div>
+      <div class="log" id="log" aria-live="polite"></div>
+    </div>
+  </aside>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const STATES = [
+  {n:'0 · รอให้นิ่ง', h:'วางรถไว้กลางราง ปล่อยลูกตุ้มห้อยนิ่ง 3 วิ หรือจับลูกตุ้มตั้งตรงแล้วกด z', c:'#5b6068'},
+  {n:'1 · พร้อม', h:'ยกลูกตุ้มขึ้นตั้งตรงช้าๆ (เริ่มเมื่อ |θ| < 2° และรถอยู่ใกล้จุดศูนย์)', c:'#a86200'},
+  {n:'2 · กำลังทรงตัว', h:'ระบบควบคุม LQR ทำงานอยู่', c:'#0a7d3b'},
+  {n:'3 · ล้ม · พักมอเตอร์', h:'ปิดมอเตอร์ 1.5 วิ รถกลับกลาง แล้วยกลูกตุ้มขึ้นใหม่ได้เลย', c:'#c4001a'},
+  {n:'4 · มอเตอร์/เอนโค้ดเดอร์ไม่ตรงกัน', h:'ดูเหตุผลในข้อความด้านล่าง แก้แล้วกดปุ่ม RESET บนบอร์ด', c:'#6d0010'},
+  {n:'5 · หยุด (มอเตอร์ปิด)', h:'กด "เริ่มทำงาน" เพื่อเปิดมอเตอร์ (ถ้าจะตั้งศูนย์ด้วยมือ: จับตั้งตรง กด z แล้วกดเริ่มทำงาน)', c:'#3a3d42'}];
+const CH = [
+  {k:'theta', t:'มุมลูกตุ้ม θ', u:'°', lim:[[23,'d'],[2,'f']], min:10, max:30},
+  {k:'x', t:'ตำแหน่งรถ x', u:'mm', lim:[[100,'d'],[125,'s']], min:30, max:140},
+  {k:'v', t:'ความเร็วมอเตอร์ (คำสั่ง)', u:'mm/s', lim:[[300,'d']], min:50},
+  {k:'a', t:'ความเร่ง (คำสั่ง)', u:'m/s²', lim:[[4,'d']], min:1}];
+const RO = [['theta','θ','°',2],['w','ω','rad/s',2],['x','x','mm',1],['v','v','mm/s',0],['a','a','m/s²',2],['trim','trim','°',2]];
+
+let loopP=null, port=null, reader=null, keep=false, demo=null, buf='', paused=false, fmt='', autoSent=false;
+let data=[], spans=[], cur=null, lastSt=-1, balT0=0, best=0, falls=0;
+let rec=null, recT0=0;
+const now = () => performance.now()/1000;
+
+// ---------- layout ----------
+$('traces').innerHTML = CH.map((c,i)=>`<div class="tr"><div class="hd"><span>${c.t} [${c.u}]</span><b id="cv${i}">–</b></div><canvas id="cc${i}"></canvas></div>`).join('');
+$('ro').innerHTML = RO.map(r=>`<div>${r[1]} [${r[2]}]<b id="ro_${r[0]}">–</b></div>`).join('') +
+  `<div>ล้มไป<b id="roF">0</b></div><div>ทรงตัวนานสุด<b id="roB">–</b></div><div>ข้อมูลเข้า<b id="roHz">–</b></div>`;
+const cvs = CH.map((_,i)=>$('cc'+i));
+
+// ---------- log ----------
+function log(txt, cls){
+  const L=$('log'), atEnd = L.scrollTop+L.clientHeight >= L.scrollHeight-20;
+  const d=document.createElement('div'); d.textContent=txt; if(cls) d.className=cls; L.appendChild(d);
+  while(L.childElementCount>400) L.firstChild.remove();
+  if(atEnd) L.scrollTop=L.scrollHeight;
+  if(rec) rec.push([ (now()-recT0).toFixed(3),'','','','','','','','','', '"'+txt.replace(/"/g,'""')+'"' ]);
+}
+$('bLogClr').onclick=()=>$('log').textContent='';
+
+// ---------- parsing ----------
+function setFmt(f){ if(f!==fmt){ fmt=f; $('fmt').textContent='รูปแบบข้อมูล: '+(f==='csv'?'CSV (ครบทุกค่า)':'Plotter (θ, x, v, a)'); } }
+function line(s){
+  s=s.trim(); if(!s) return;
+  if(s.startsWith('theta:')){
+    const o={}; for(const kv of s.split(',')){ const p=kv.split(':'); o[p[0]]=parseFloat(p[1]); }
+    if([o.theta,o.x_mm,o.motor,o.acc10,o.state].every(Number.isFinite)){
+      setFmt('plot');
+      sample({st:Math.round(o.state/10),theta:o.theta,x:o.x_mm,v:o.motor,a:Math.round(o.acc10*10)/100});
+      if($('autoCsv').checked && !autoSent && (port||demo)){ autoSent=true; send('p'); }
+      return;
+    }
+  }
+  if(/^-?\d/.test(s)){
+    const f=s.split(',').map(Number);
+    if(f.length===9 && f.every(Number.isFinite)){
+      setFmt('csv');
+      sample({ms:f[0],st:f[1],theta:f[2],w:f[3],x:f[4],v:f[5],a:f[6],steps:f[7],trim:f[8]});
+      return;
+    }
+  }
+  if(s.startsWith('ms,state')){ setFmt('csv'); log(s,'m'); return; }
+  if(s.startsWith('!! STOP')){ falls++; $('roF').textContent=falls; }
+  log(s, s.startsWith('!!')?'e': s.startsWith('>>')?'i': (s.startsWith('===')||s.startsWith('   '))?'m':'');
+}
+let nIn=0, hzT=now();
+function sample(p){
+  p.t=now(); nIn++;
+  const st=p.st;
+  if(st!==lastSt){
+    if(lastSt===2){ best=Math.max(best,p.t-balT0); $('roB').textContent=best.toFixed(1)+' s'; }
+    if(st===2){ balT0=p.t; spans.push([p.t,null]); }
+    if(lastSt===2 && spans.length) spans[spans.length-1][1]=p.t;
+    lastSt=st;
+    const S=STATES[st]||{n:'state '+st,h:'',c:'#555'};
+    $('lamp').style.background=S.c; $('stN').textContent=S.n; $('stH').textContent=S.h;
+  }
+  cur=p; data.push(p);
+  const keepT=p.t-130; while(data.length && data[0].t<keepT) data.shift();
+  while(spans.length && spans[0][1]!==null && spans[0][1]<keepT) spans.shift();
+  if(rec) rec.push([(p.t-recT0).toFixed(3), p.ms??'', st, p.theta, p.w??'', p.x, p.v, p.a, p.steps??'', p.trim??'', '']);
+  dirty=true;
+}
+setInterval(()=>{ const t=now(); $('roHz').textContent=(nIn/(t-hzT)).toFixed(0)+' Hz'; nIn=0; hzT=t;
+  if(cur && lastSt===2) $('stT').textContent='ทรงตัวมาแล้ว '+(now()-balT0).toFixed(1)+' s';
+  else $('stT').textContent='';
+  if(rec) $('recInfo').textContent='กำลังบันทึก… '+rec.length+' แถว ('+(now()-recT0).toFixed(0)+' s)';
+},1000);
+
+// ---------- charts ----------
+let dirty=true;
+function draw(){
+  requestAnimationFrame(draw);
+  if(!dirty || paused) return; dirty=false;
+  const W=+$('win').value, t1=data.length?data[data.length-1].t:now(), t0=t1-W;
+  const ink=col('--ink'), mute=col('--mute'), lineC=col('--line'), shade=col('--shade'), acc='#ff4f00';
+  let i0=data.findIndex(d=>d.t>=t0); if(i0<0) i0=data.length;
+  CH.forEach((c,ci)=>{
+    const cv=cvs[ci], dpr=devicePixelRatio||1, w=cv.clientWidth, h=cv.clientHeight;
+    if(cv.width!==Math.round(w*dpr)||cv.height!==Math.round(h*dpr)){cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr);}
+    const g=cv.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,w,h);
+    const L=44, R=6, T=4, B=16, pw=w-L-R, ph=h-T-B;
+    let m=c.min; for(let i=i0;i<data.length;i++){ const v=data[i][c.k]; if(Number.isFinite(v)) m=Math.max(m,Math.abs(v)); }
+    m=Math.min(m*1.15, c.max||1e9);
+    const X=t=>L+(t-t0)/W*pw, Y=v=>T+ph/2-v/m*ph/2;
+    g.fillStyle=shade;
+    for(const s of spans){ const a=Math.max(s[0],t0), b=s[1]===null?t1:s[1]; if(b>a) g.fillRect(X(a),T,X(b)-X(a),ph); }
+    g.strokeStyle=lineC; g.lineWidth=1; g.beginPath(); g.moveTo(L,Y(0)); g.lineTo(w-R,Y(0)); g.stroke();
+    g.fillStyle=mute; g.font='11px Geist,system-ui'; g.textAlign='right'; g.textBaseline='middle';
+    const tick = niceTick(m);
+    for(let v=-Math.floor(m/tick)*tick; v<=m; v+=tick){ if(h>90) g.fillText(+v.toFixed(3), L-5, Y(v)); }
+    for(const [lv,ty] of c.lim){ if(lv>m) continue;
+      g.strokeStyle= ty==='s'?ink: ty==='f'?mute:acc; g.setLineDash(ty==='s'?[]:[5,4]); g.lineWidth=ty==='s'?1.5:1;
+      for(const sg of [1,-1]){ g.beginPath(); g.moveTo(L,Y(sg*lv)); g.lineTo(w-R,Y(sg*lv)); g.stroke(); } }
+    g.setLineDash([]);
+    g.textAlign='center'; g.textBaseline='alphabetic';
+    for(let s=Math.ceil(t0/ (W>30?10:2))*(W>30?10:2); s<=t1; s+=(W>30?10:2)){ const x=X(s); if(x>L+12) g.fillText((Math.round(s-t1)||0)+'s', x, h-3); }
+    g.strokeStyle= ci===0?acc:ink; g.lineWidth=1.6; g.beginPath(); let pen=false;
+    for(let i=Math.max(0,i0-1);i<data.length;i++){ const v=data[i][c.k]; if(!Number.isFinite(v)){pen=false;continue;}
+      const x=X(data[i].t), y=Y(Math.max(-m,Math.min(m,v))); pen?g.lineTo(x,y):g.moveTo(x,y); pen=true; }
+    g.stroke();
+    const lv=cur?cur[c.k]:NaN; $('cv'+ci).textContent=Number.isFinite(lv)?lv.toFixed(ci===2?0:ci===1?1:2)+' '+c.u:'–';
+  });
+  for(const r of RO){ const v=cur?cur[r[0]]:undefined; $('ro_'+r[0]).textContent=Number.isFinite(v)?v.toFixed(r[3]):'–'; }
+}
+const probe=document.createElement('i'); probe.style.display='none'; document.body.appendChild(probe);
+function col(v){ probe.style.color='var('+v+')'; return getComputedStyle(probe).color; }
+function niceTick(m){ const r=m/2, p=10**Math.floor(Math.log10(r)), n=r/p; return (n<1.5?1:n<3.5?2:n<7.5?5:10)*p; }
+requestAnimationFrame(draw);
+new ResizeObserver(()=>dirty=true).observe($('traces'));
+$('win').onchange=()=>dirty=true;
+$('bPause').onclick=()=>{ paused=!paused; $('bPause').textContent=paused?'เดินกราฟต่อ':'หยุดกราฟ'; dirty=true; };
+$('bClear').onclick=()=>{ data=[]; spans=lastSt===2?[[now(),null]]:[]; dirty=true; };
+
+// ---------- serial ----------
+function setConn(on, txt){ $('dot').classList.toggle('on',on); $('statT').textContent=txt; $('bConn').textContent=on?'ตัดการเชื่อมต่อ':'เชื่อมต่อ'; $('bDemo').disabled=on&&!demo; }
+async function connect(){
+  if(!('serial' in navigator)){ $('nosup').style.display='block'; return; }
+  try{
+    port=await navigator.serial.requestPort({filters:[]});
+    await port.open({baudRate:+$('baud').value});
+  }catch(e){ port=null; log('เชื่อมต่อไม่ได้: '+e.message+'  (ปิด Serial Monitor/Plotter ใน Arduino IDE ก่อน)','e'); return; }
+  keep=true; autoSent=false; buf=''; setFmt('');
+  setConn(true,'เชื่อมต่อแล้ว · '+$('baud').value);
+  log('เชื่อมต่อแล้ว (บอร์ด UNO จะรีเซ็ตเองตอนเปิดพอร์ต รอ ~2 วิ)','s');
+  loopP=readLoop();
+}
+async function readLoop(){
+  const dec=new TextDecoder();
+  while(port && port.readable && keep){
+    reader=port.readable.getReader();
+    try{
+      for(;;){ const {value,done}=await reader.read(); if(done) break; feed(dec.decode(value,{stream:true})); }
+    }catch(e){ if(keep) log('อ่านพอร์ตผิดพลาด: '+e.message,'e'); }
+    finally{ reader.releaseLock(); reader=null; }
+    if(keep && !port.readable) break;
+  }
+  if(keep){ keep=false; try{ await port.close(); }catch(e){} port=null; setConn(false,'ยังไม่เชื่อมต่อ'); log('การเชื่อมต่อหลุด (สาย USB หลุดหรือบอร์ดรีเซ็ต)','e'); }
+}
+function feed(chunk){ buf+=chunk; let i; while((i=buf.indexOf('\n'))>=0){ line(buf.slice(0,i)); buf=buf.slice(i+1); } if(buf.length>2000) buf=''; }
+async function disconnect(why){
+  keep=false;
+  try{ if(reader) await reader.cancel(); }catch(e){}
+  try{ await loopP; }catch(e){}
+  try{ if(port) await port.close(); }catch(e){}
+  port=null; setConn(false,'ยังไม่เชื่อมต่อ'); log('ตัดการเชื่อมต่อ'+(why?' : '+why:''),'m');
+}
+async function send(txt){
+  if(demo){ demo.cmd(txt); log('→ '+txt,'s'); return; }
+  if(!port || !port.writable){ log('ยังไม่ได้เชื่อมต่อ ส่งคำสั่งไม่ได้','e'); return; }
+  const w=port.writable.getWriter();
+  try{ await w.write(new TextEncoder().encode(txt+'\n')); log('→ '+txt,'s'); }
+  catch(e){ log('ส่งไม่ได้: '+e.message,'e'); } finally{ w.releaseLock(); }
+}
+$('bConn').onclick=()=>{ if(demo){ stopDemo(); return; } port?disconnect():connect(); };
+$('bZ').onclick=()=>send('z');
+$('bS').onclick=()=>send('s');
+$('bX').onclick=()=>send('x');
+document.addEventListener('keydown',e=>{ if(e.key==='Escape' && (port||demo)){ e.preventDefault(); send('x'); } });
+$('bP').onclick=()=>send('p');
+const hist=[]; let hi=0;
+function sendBox(){ const v=$('cIn').value.trim(); if(!v) return; send(v); hist.push(v); hi=hist.length; $('cIn').value=''; }
+$('bSend').onclick=sendBox;
+$('cIn').addEventListener('keydown',e=>{
+  if(e.key==='Enter') sendBox();
+  else if(e.key==='ArrowUp' && hi>0){ $('cIn').value=hist[--hi]; e.preventDefault(); }
+  else if(e.key==='ArrowDown'){ hi=Math.min(hist.length,hi+1); $('cIn').value=hist[hi]||''; e.preventDefault(); }
+});
+
+// ---------- recording ----------
+$('bRec').onclick=()=>{
+  if(rec){ $('bRec').classList.remove('on'); $('bRec').textContent='● บันทึก'; $('recInfo').textContent='บันทึกแล้ว '+rec.length+' แถว กดดาวน์โหลด CSV'; $('bDl').disabled=false; recDone=rec; rec=null; return; }
+  rec=[]; recT0=now(); recStamp=new Date(); $('bRec').classList.add('on'); $('bRec').textContent='■ หยุดบันทึก'; $('bDl').disabled=true;
+  if(fmt==='plot') log('หมายเหตุ: ตอนนี้อยู่ในโหมด Plotter จะไม่มี ω, steps, trim  (กด p เพื่อเป็น CSV)','i');
+};
+let recDone=null, recStamp=null;
+$('bDl').onclick=()=>{
+  if(!recDone) return;
+  const head='pc_time_s,ms,state,theta_deg,omega_rad_s,x_mm,v_cmd_mm_s,a_cmd_m_s2,steps,trim_deg,event';
+  const blob=new Blob([head+'\n'+recDone.map(r=>r.join(',')).join('\n')+'\n'],{type:'text/csv'});
+  const d=recStamp, p=n=>String(n).padStart(2,'0');
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+  a.download=`pendulum_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.csv`;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+};
+
+// ---------- demo (simulated cart, for trying the page without hardware) ----------
+function startDemo(){
+  let st=5, t=0, zs=false, th=180, w=0, x=0, v=0, a=0, csv=false, tFall=0, trim=0, steps=0, k=0;
+  log('=== โหมดจำลอง: ข้อมูลไม่ใช่ของจริง ===','m');
+  const out=s=>line(s);
+  demo={ cmd(c){ if(c.includes('p')){ csv=!csv; if(csv) out('ms,state,theta_deg,omega,x_mm,v_cmd_mm_s,a_cmd,steps,trim_deg'); }
+           if(c.includes('x')){ if(st!==5){ st=5; v=0; a=0; out('>> STOPPED by user (motor off). Send s to start'); } return; }
+           if(c.includes('s')){ if(st===5){ st=zs?1:0; t=0; out(zs?'>> RUN: READY, lift the pendulum upright slowly':'>> RUN: let the pendulum hang STILL for 3 s (or hold upright + z)'); } else out('>> already running'); }
+           if(c.includes('z')){ zs=true; if(st===2) out('!! ignored: z while balancing'); else if(st===5){ th=0.4; x=0; out('>> ZERO SET (motor still off). Keep holding upright and send s'); } else { st=1; th=0.4; x=0; out('>> ZERO SET here (theta=0, x=0). Release gently to start.'); } } },
+         id:setInterval(()=>{ t+=0.05; k++;
+           if(st===0 && t>3){ st=1; th=40; zs=true; out('>> READY: lift the pendulum upright slowly'); }
+           else if(st===1){ th*=0.9; if(Math.abs(th)<1.5){ st=2; th=1; out('>> START <<'); } }
+           else if(st===2){ w=-th*2+ (Math.random()-.5)*20; th+=w*0.05+(Math.random()-.5)*0.6; a=-(th*0.15+x*0.01)+(Math.random()-.5)*0.4; v=Math.max(-300,Math.min(300,v+a*50)); x+=v*0.05*0.2; x*=0.98; steps+=Math.round(v*0.05/0.075); trim=Math.max(-3,Math.min(3,trim-0.002*x));
+             if(k%240===0){ th=30; st=3; tFall=t; out('!! STOP: angle  balanced for '+(12).toFixed(1)+' s -> re-arming'); } }
+           else if(st===3){ v=0; a=0; x*=0.9; if(t-tFall>1.5){ st=1; th=25; out('>> READY again: cart returns to centre, then lift the pendulum'); } }
+           out(csv? [Math.round(t*1000),st,th.toFixed(2),(w*Math.PI/180).toFixed(2),x.toFixed(1),v.toFixed(0),a.toFixed(2),steps,trim.toFixed(2)].join(',')
+                  : `theta:${th.toFixed(2)},x_mm:${x.toFixed(1)},motor:${v.toFixed(0)},acc10:${(a*10).toFixed(1)},state:${st*10}`);
+         },50)};
+  autoSent=false; setConn(true,'โหมดจำลอง'); $('bDemo').disabled=true;
+}
+function stopDemo(){ clearInterval(demo.id); demo=null; setConn(false,'ยังไม่เชื่อมต่อ'); $('bDemo').disabled=false; log('ปิดโหมดจำลอง','m'); }
+$('bDemo').onclick=()=>{ if(!demo && !port) startDemo(); };
+
+if(!('serial' in navigator)) $('nosup').style.display='block';
+log('ปิด Serial Monitor / Serial Plotter ใน Arduino IDE ก่อน แล้วกด "เชื่อมต่อ" เลือกพอร์ต Arduino (COMx) จากนั้นกด "เริ่มทำงาน"','m');
+}
+</script>
+</body>
+</html>
